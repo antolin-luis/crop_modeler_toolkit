@@ -70,6 +70,9 @@ def clear_series(series: pd.DataFrame, start: str, end: str, min_clear: float) -
 
 def despike(s: pd.DataFrame, spike: float, gap_days: int) -> pd.DataFrame:
     """Drop interior dates more than ``spike`` below both close-by neighbours."""
+    if len(s) < 3:
+        # nothing interior to drop -- and s[[]] would select no *columns*, not no rows
+        return s.reset_index(drop=True)
     v = s["ndvi_median"].astype(float).to_numpy()
     d = list(s["date"])
     keep = [True] * len(v)
@@ -81,9 +84,13 @@ def despike(s: pd.DataFrame, spike: float, gap_days: int) -> pd.DataFrame:
 
 
 def gdd_back(
-    tmean: pd.Series, end: pd.Timestamp, target: float, floor: pd.Timestamp
+    tmean: pd.Series, end: pd.Timestamp, target: float, floor: pd.Timestamp,
+    base: float = 0.0,
 ) -> pd.Timestamp:
-    """Earliest day D with sum of max(0, tmean) over [D, end) >= ``target``; >= ``floor``.
+    """Earliest day D with sum of max(0, tmean - base) over [D, end) >= ``target``; >= ``floor``.
+
+    ``base`` is the crop's base temperature: 0 degC for winter cereals (the default),
+    about 10 degC for maize.
 
     ``tmean`` is daily mean temperature (degC) indexed by date. Missing days count 0, so a
     gap in the weather lengthens the lag rather than inventing heat. Stops at ``floor``.
@@ -96,7 +103,7 @@ def gdd_back(
         d = d - dt.timedelta(days=1)
         v = tmean.get(d)
         if v is not None and pd.notna(v):
-            acc += max(0.0, float(v))
+            acc += max(0.0, float(v) - base)
         if acc >= target:
             return d
     return floor
@@ -121,8 +128,13 @@ def estimate_sowing(
     tmean: pd.Series | None = None,
     gdd_min: float = 120.0,
     gdd_typ: float = 250.0,
+    gdd_base: float = 0.0,
 ) -> Estimate:
-    """``series``: rows of one field with ``date``, ``ndvi_median``, ``clear_frac``."""
+    """``series``: rows of one field with ``date``, ``ndvi_median``, ``clear_frac``.
+
+    ``gdd_base`` is the base temperature of the thermal-time lag (0 degC, winter cereals;
+    about 10 degC for summer crops such as soybean and maize).
+    """
     none = Estimate(field_id, None, None, None, None, None, None, None)
     s = despike(
         clear_series(series, season_start, season_end, min_clear), spike, spike_gap_days
@@ -156,8 +168,8 @@ def estimate_sowing(
         w1 = max(w0, g - dt.timedelta(days=lag_min))
         sow = fixed
     else:
-        w1 = gdd_back(tmean, g, gdd_min, w0)
-        sow = gdd_back(tmean, g, gdd_typ, w0)
+        w1 = gdd_back(tmean, g, gdd_min, w0, base=gdd_base)
+        sow = gdd_back(tmean, g, gdd_typ, w0, base=gdd_base)
     confident = earliest is None or sow >= pd.Timestamp(earliest)
     return Estimate(field_id, removed, bare, dates[li], g, w0, w1, sow, confident,
                     sowing_fixed=fixed, lag_days=(g - sow).days)
