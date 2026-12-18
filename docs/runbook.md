@@ -772,6 +772,44 @@ JOIN era5_land_base_grid g ON ST_Intersects(g.geom, f.geom);
 
 From Python: `pltdt_finder.io.load_pixel_series(...)` / `load_field_mean_series(...)`.
 
+### Safrinha sowing dates without farm polygons (Brazil)
+
+For a regional question (when is second-season maize sown in a municipality?), the fields
+are drawn from MapBiomas instead of supplied:
+
+```bash
+# 1. sample stable-soybean squares per municipality (host, toolkit EE project)
+uv run python -m pltdt_finder.sample_mapbiomas --municipalities municipios.geojson \
+    --per-muni 60 --out .localdata/fields/gdm_go/GDM_GO_safrinha.shp
+
+# 2. NDVI for every pixel (same DAG as real farms); Brazilian L2A is dense from late 2018.
+#    One run maps at most max_map_length (1024) field-year windows, so 500 fields go in
+#    two-calendar-year pieces, one run after the other:
+docker compose exec airflow-scheduler airflow dags trigger s2_ndvi_fields -c \
+  '{"shapefile":"fields/gdm_go/GDM_GO_safrinha.shp","start_date":"2018-10-01","end_date":"2019-12-31"}'
+# ... then 2020-01-01..2021-12-31, 2022..2023, 2024..2025, 2026-01-01..2026-07-31
+
+# 3. one sowing estimate per field and harvest year (add --gdd once ERA5 silver covers the fields)
+POSTGRES_HOST=localhost uv run python -m pltdt_finder.safrinha_run \
+    --field-set GDM_GO_safrinha --seasons 2019 2026 --out /path/to/folder
+```
+
+- **Sampling:** points in pixels mapped as soybean (class 39) in at least 7 of 2016–2023
+  (MapBiomas collection 9), whose 3×3 neighbourhood is soybean too, at least 800 m apart,
+  so each 60 m square (36 S2 pixels) sits inside one field. Area-proportional by
+  construction.
+- **Heuristic** (`pltdt_finder/safrinha.py`): soy peak → senescence → stubble trough →
+  maize green-up, with the sowing date floored at the senescence date. The green-up is
+  read off the rising limb (logistic, 0.145/day) rather than taken as the first clear
+  image above the stubble: with January–March clouds the first clear image comes ~8 days
+  after the real crossing on average (2019, south-west Goiás), which would bias every
+  sowing date late. The lag is thermal
+  time with base 10 °C under `--gdd`. Field-seasons without a maize-sized second peak are
+  `no_second_crop`. A clear-sky gap longer than 25 days over the trough makes an estimate
+  not `confident` (January–March is the rainy season).
+- **Cost:** 9 municipalities × 60 fields × 9 calendar years ≈ 4,900 extract tasks, about
+  6–7 h on the 3-slot `ee_interactive_pool`.
+
 ---
 
 ## 5. Inspect it in DBeaver
